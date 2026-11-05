@@ -1162,14 +1162,16 @@ def admin_events():
     """Browse CLI product events forwarded by the proxy (tengu_* telemetry),
     with a feedback-survey rating summary. Admin sees all; regular users see
     only their own events. Filterable by date range (?preset= or ?start=&end=),
-    same scheme as /admin/insights and /usage."""
+    same scheme as /admin/insights and /usage. Free-text ?q= searches the
+    event name, metadata, run/device id, client, and (admin) username."""
     import json as _json
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
     from models import User
 
     is_admin = current_user.has_permission('view_events')
     page = request.args.get('page', 1, type=int)
     event_filter = request.args.get('event', '')
+    q_text = request.args.get('q', '').strip()
     now = datetime.now(timezone.utc)
     start_dt, end_dt, preset = _insights_date_range(now)
     start_val = start_dt.strftime('%Y-%m-%d') if (start_dt and preset == 'custom') else ''
@@ -1180,6 +1182,8 @@ def admin_events():
         date_kwargs = {'preset': 'all'}
     else:
         date_kwargs = {'preset': preset}
+    if q_text:
+        date_kwargs['q'] = q_text
 
     def _range(q):
         if start_dt is not None:
@@ -1188,7 +1192,24 @@ def admin_events():
             q = q.filter(EventRecord.created_at <= end_dt)
         return q
 
-    base_q = _range(EventRecord.query)
+    def _search(q):
+        if not q_text:
+            return q
+        like = f'%{q_text}%'
+        conditions = [
+            EventRecord.event.ilike(like),
+            EventRecord.metadata_json.ilike(like),
+            EventRecord.run_id.ilike(like),
+            EventRecord.device_id.ilike(like),
+            EventRecord.client.ilike(like),
+        ]
+        if is_admin:
+            matching_user_ids = [u.id for u in User.query.filter(User.username.ilike(like)).all()]
+            if matching_user_ids:
+                conditions.append(EventRecord.user_id.in_(matching_user_ids))
+        return q.filter(or_(*conditions))
+
+    base_q = _search(_range(EventRecord.query))
     if not is_admin:
         base_q = base_q.filter(EventRecord.user_id == current_user.id)
 
@@ -1201,13 +1222,13 @@ def admin_events():
 
     # Event-name breakdown (respecting the per-user scope) for the overview +
     # filter chips.
-    counts_q = _range(db.session.query(EventRecord.event, func.count(EventRecord.id)))
+    counts_q = _search(_range(db.session.query(EventRecord.event, func.count(EventRecord.id))))
     if not is_admin:
         counts_q = counts_q.filter(EventRecord.user_id == current_user.id)
     counts = counts_q.group_by(EventRecord.event).order_by(func.count(EventRecord.id).desc()).all()
     total_events = sum(c for _, c in counts)
 
-    runs_q = _range(db.session.query(func.count(func.distinct(EventRecord.run_id))))
+    runs_q = _search(_range(db.session.query(func.count(func.distinct(EventRecord.run_id)))))
     if not is_admin:
         runs_q = runs_q.filter(EventRecord.user_id == current_user.id)
     distinct_runs = runs_q.scalar() or 0
@@ -1215,8 +1236,8 @@ def admin_events():
     # Feedback-survey rating tally: response lives in the metadata of the
     # 'responded' events (event_type == 'responded').
     ratings = {'good': 0, 'fine': 0, 'bad': 0, 'dismissed': 0}
-    survey_q = _range(db.session.query(EventRecord.metadata_json).filter(
-        EventRecord.event == 'tengu_feedback_survey_event'))
+    survey_q = _search(_range(db.session.query(EventRecord.metadata_json).filter(
+        EventRecord.event == 'tengu_feedback_survey_event')))
     if not is_admin:
         survey_q = survey_q.filter(EventRecord.user_id == current_user.id)
     for (meta_str,) in survey_q.all():
@@ -1262,6 +1283,7 @@ def admin_events():
         survey_total=survey_total,
         survey_resp=survey_resp,
         event_filter=event_filter,
+        q=q_text,
         parsed=parsed,
         is_admin=is_admin,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
@@ -1666,9 +1688,11 @@ def _span_attr_preview(attrs):
 @login_required
 def admin_traces():
     """Browse OpenTelemetry traces (span trees) from the CLI deep-tracing
-    exporter. Admin = all users; user = own."""
+    exporter. Admin = all users; user = own. Free-text ?q= matches any span's
+    name, span type, trace id, session id, or attributes within a trace, plus
+    (admin) username."""
     import json as _json
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
 
     is_admin = current_user.has_permission('view_traces')
     from models import User
@@ -1676,14 +1700,33 @@ def admin_traces():
 
     page = request.args.get('page', 1, type=int)
     per_page = 20
+    q_text = request.args.get('q', '').strip()
 
     def _scope(q):
         return q if is_admin else q.filter(TraceSpan.user_id == current_user.id)
 
-    # Distinct traces ordered by recency (max row id per trace_id).
+    # Distinct traces ordered by recency (max row id per trace_id). The search
+    # filter is applied per-span BEFORE grouping, so a trace is included if
+    # ANY of its spans match (e.g. a tool-call argument buried a few levels
+    # deep), not just the root span.
     tq = _scope(db.session.query(
         TraceSpan.trace_id, func.max(TraceSpan.id).label('mx')
-    )).group_by(TraceSpan.trace_id).order_by(func.max(TraceSpan.id).desc())
+    ))
+    if q_text:
+        like = f'%{q_text}%'
+        conditions = [
+            TraceSpan.name.ilike(like),
+            TraceSpan.span_type.ilike(like),
+            TraceSpan.trace_id.ilike(like),
+            TraceSpan.session_id.ilike(like),
+            TraceSpan.attributes_json.ilike(like),
+        ]
+        if is_admin:
+            matching_user_ids = [u.id for u in User.query.filter(User.username.ilike(like)).all()]
+            if matching_user_ids:
+                conditions.append(TraceSpan.user_id.in_(matching_user_ids))
+        tq = tq.filter(or_(*conditions))
+    tq = tq.group_by(TraceSpan.trace_id).order_by(func.max(TraceSpan.id).desc())
     total_traces = tq.count()
     trace_rows = tq.limit(per_page).offset((page - 1) * per_page).all()
     trace_ids = [r[0] for r in trace_rows]
@@ -1779,6 +1822,7 @@ def admin_traces():
         total_traces=total_traces,
         total_spans=total_spans,
         is_admin=is_admin,
+        q=q_text,
     )
 
 
@@ -1792,8 +1836,10 @@ def admin_traces():
 @login_required
 def usage():
     """Rich analytics dashboard. Admins see all users; regular users see own data.
-    Filterable by date range (?preset= or ?start=&end=), same scheme as /admin/insights."""
-    from sqlalchemy import func, case, cast, String
+    Filterable by date range (?preset= or ?start=&end=), same scheme as /admin/insights.
+    Free-text ?q= searches query text, model, tool names, error, stop reason,
+    session id, and (admin) username."""
+    from sqlalchemy import func, case, cast, String, or_
     from models import User
     from datetime import timedelta
 
@@ -1808,6 +1854,9 @@ def usage():
         date_kwargs = {'preset': 'all'}
     else:
         date_kwargs = {'preset': preset}
+    q_text = request.args.get('q', '').strip()
+    if q_text:
+        date_kwargs['q'] = q_text
 
     def _range(q):
         if start_dt is not None:
@@ -1816,19 +1865,38 @@ def usage():
             q = q.filter(UsageRecord.created_at <= end_dt)
         return q
 
-    base_q = _range(UsageRecord.query)
+    def _search(q):
+        if not q_text:
+            return q
+        like = f'%{q_text}%'
+        conditions = [
+            UsageRecord.query_summary.ilike(like),
+            UsageRecord.model.ilike(like),
+            UsageRecord.tool_names.ilike(like),
+            UsageRecord.tools_available.ilike(like),
+            UsageRecord.error.ilike(like),
+            UsageRecord.stop_reason.ilike(like),
+            UsageRecord.session_id.ilike(like),
+        ]
+        if is_admin:
+            matching_user_ids = [u.id for u in User.query.filter(User.username.ilike(like)).all()]
+            if matching_user_ids:
+                conditions.append(UsageRecord.user_id.in_(matching_user_ids))
+        return q.filter(or_(*conditions))
+
+    base_q = _search(_range(UsageRecord.query))
     if not is_admin:
         base_q = base_q.filter(UsageRecord.user_id == current_user.id)
 
     # --- Summary stats ---
-    totals = _range(db.session.query(
+    totals = _search(_range(db.session.query(
         func.count(UsageRecord.id).label('requests'),
         func.coalesce(func.sum(UsageRecord.prompt_tokens), 0).label('prompt'),
         func.coalesce(func.sum(UsageRecord.completion_tokens), 0).label('completion'),
         func.coalesce(func.sum(UsageRecord.total_tokens), 0).label('total'),
         func.coalesce(func.sum(case((UsageRecord.error != None, 1), else_=0)), 0).label('errors'),
         func.coalesce(func.sum(UsageRecord.duration_ms), 0).label('total_duration_ms'),
-    ))
+    )))
     if not is_admin:
         totals = totals.filter(UsageRecord.user_id == current_user.id)
     totals = totals.first()
@@ -1836,14 +1904,14 @@ def usage():
     # --- Per-user breakdown (admin) ---
     users_data = None
     if is_admin:
-        user_stats = _range(db.session.query(
+        user_stats = _search(_range(db.session.query(
             UsageRecord.user_id,
             func.count(UsageRecord.id).label('requests'),
             func.coalesce(func.sum(UsageRecord.total_tokens), 0).label('total_tokens'),
             func.coalesce(func.sum(case((UsageRecord.error != None, 1), else_=0)), 0).label('errors'),
             func.coalesce(func.sum(UsageRecord.duration_ms), 0).label('total_duration_ms'),
             func.max(UsageRecord.created_at).label('last_active'),
-        )).group_by(UsageRecord.user_id).all()
+        ))).group_by(UsageRecord.user_id).all()
         # Join with usernames
         user_map = {u.id: u.username for u in User.query.all()}
         users_data = [{
@@ -1859,10 +1927,10 @@ def usage():
     # --- Tool usage breakdown ---
     # Aggregate in SQL by distinct comma-separated combo, then split once per combo.
     # The base table may have ~20k matching rows, but distinct combos are typically <50.
-    tool_combo_q = _range(db.session.query(
+    tool_combo_q = _search(_range(db.session.query(
         UsageRecord.tool_names,
         func.count(UsageRecord.id).label('n'),
-    ).filter(UsageRecord.tool_names != None))
+    ).filter(UsageRecord.tool_names != None)))
     if not is_admin:
         tool_combo_q = tool_combo_q.filter(UsageRecord.user_id == current_user.id)
     tool_combo_rows = tool_combo_q.group_by(UsageRecord.tool_names).all()
@@ -1877,19 +1945,19 @@ def usage():
     tool_usage = sorted(tool_counts.items(), key=lambda x: -x[1])
 
     # --- Stop reason distribution ---
-    stop_stats = _range(db.session.query(
+    stop_stats = _search(_range(db.session.query(
         UsageRecord.stop_reason,
         func.count(UsageRecord.id).label('count'),
-    ))
+    )))
     if not is_admin:
         stop_stats = stop_stats.filter(UsageRecord.user_id == current_user.id)
     stop_stats = stop_stats.group_by(UsageRecord.stop_reason).all()
 
     # --- Error types ---
-    error_stats = _range(db.session.query(
+    error_stats = _search(_range(db.session.query(
         UsageRecord.error,
         func.count(UsageRecord.id).label('count'),
-    ).filter(UsageRecord.error != None))
+    ).filter(UsageRecord.error != None)))
     if not is_admin:
         error_stats = error_stats.filter(UsageRecord.user_id == current_user.id)
     error_stats = error_stats.group_by(UsageRecord.error).order_by(func.count(UsageRecord.id).desc()).limit(10).all()
@@ -1904,23 +1972,23 @@ def usage():
         span_seconds = (end_dt - start_dt).total_seconds()
     day_fmt, bin_minutes, _step, _gran = _chart_granularity(span_seconds)
     bkt_expr = _local_bucket(UsageRecord.created_at, day_fmt, bin_minutes)
-    daily = _range(db.session.query(
+    daily = _search(_range(db.session.query(
         bkt_expr.label('day'),
         func.count(UsageRecord.id).label('requests'),
         func.coalesce(func.sum(UsageRecord.total_tokens), 0).label('tokens'),
         func.coalesce(func.sum(case((UsageRecord.error != None, 1), else_=0)), 0).label('errors'),
-    ))
+    )))
     if not is_admin:
         daily = daily.filter(UsageRecord.user_id == current_user.id)
     daily = daily.group_by(bkt_expr).order_by(bkt_expr).all()
 
     # --- Avg response time by model ---
-    tier_perf = _range(db.session.query(
+    tier_perf = _search(_range(db.session.query(
         UsageRecord.model,
         func.count(UsageRecord.id).label('count'),
         func.avg(UsageRecord.duration_ms).label('avg_ms'),
         func.avg(UsageRecord.completion_tokens).label('avg_completion'),
-    ).filter(UsageRecord.error == None))
+    ).filter(UsageRecord.error == None)))
     if not is_admin:
         tier_perf = tier_perf.filter(UsageRecord.user_id == current_user.id)
     tier_perf = tier_perf.group_by(UsageRecord.model).all()
@@ -1942,6 +2010,7 @@ def usage():
         stop_stats=stop_stats, error_stats=error_stats,
         daily=daily, tier_perf=tier_perf,
         recent=recent, is_admin=is_admin, user_map=user_map,
+        q=q_text,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
     )
 

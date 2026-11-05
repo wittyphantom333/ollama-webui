@@ -39,6 +39,15 @@
     <div class="text-muted small">{{ '{:,}'.format(total_traces) }} traces · {{ '{:,}'.format(total_spans) }} spans</div>
 </div>
 
+<form method="get" action="{{ url_for('api.admin_traces') }}" class="d-flex align-items-center flex-wrap gap-1 filter-bar mb-3">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search traces, spans, attributes…"
+           class="form-control form-control-sm" style="width:auto; min-width:260px;">
+    <button type="submit" class="btn btn-sm btn-primary">Apply</button>
+    {% if q %}
+    <a href="{{ url_for('api.admin_traces') }}" class="btn btn-sm btn-outline-secondary">Clear search</a>
+    {% endif %}
+</form>
+
 {% if traces %}
 {% for t in traces %}
 <div class="card mb-2">
@@ -91,7 +100,7 @@
     <ul class="pagination pagination-sm">
         {% for p in pagination.iter_pages() %}
         <li class="page-item{% if p == pagination.page %} active{% endif %}">
-            <a class="page-link" href="{{ url_for('api.admin_traces', page=p) }}">{{ p }}</a>
+            <a class="page-link" href="{{ url_for('api.admin_traces', page=p, q=q if q else none) }}">{{ p }}</a>
         </li>
         {% endfor %}
     </ul>
@@ -101,10 +110,14 @@
 {% else %}
 <div class="card text-center text-muted py-5">
     <i class="fas fa-diagram-project fa-2x mb-3"></i>
+    {% if q %}
+    <p>No traces match “{{ q }}”.</p>
+    {% else %}
     <p>No traces recorded yet.</p>
     <p class="small">Traces arrive when running <code>vivus</code> with tracing enabled
        (<code>VIVUS_CODE_ENABLE_TRACING</code>, default on in the launcher).
        Each interaction produces a span tree (interaction → llm_request → tool).</p>
+    {% endif %}
 </div>
 {% endif %}
 {% endblock %}

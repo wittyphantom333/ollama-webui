@@ -58,14 +58,20 @@
     <div class="btn-group btn-group-sm" role="group">
         {% for p, lbl in DATE_PRESETS %}
         <a class="btn {{ 'btn-primary' if preset == p else 'btn-outline-secondary' }}"
-           href="{{ url_for('api.usage', preset=p) }}">{{ lbl }}</a>
+           href="{{ url_for('api.usage', preset=p) }}{{ ('&q=' ~ q) if q else '' }}">{{ lbl }}</a>
         {% endfor %}
     </div>
     <span class="text-muted small ms-1">or</span>
     <input type="date" name="start" value="{{ start_val }}" class="form-control form-control-sm" style="width:auto;">
     <span class="text-muted">→</span>
     <input type="date" name="end" value="{{ end_val }}" class="form-control form-control-sm" style="width:auto;">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search query, model, tool, error…"
+           class="form-control form-control-sm" style="width:auto; min-width:220px;">
     <button type="submit" class="btn btn-sm btn-primary">Apply</button>
+    {% if q %}
+    <a href="{{ url_for('api.usage', preset=preset, start=start_val, end=end_val) }}"
+       class="btn btn-sm btn-outline-secondary">Clear search</a>
+    {% endif %}
 </form>
 
 <!-- Summary cards row -->
@@ -225,7 +231,7 @@
         </div>
         {% endfor %}
         {% else %}
-        <div class="text-center text-muted py-4">No usage data yet.</div>
+        <div class="text-center text-muted py-4">{% if q %}No requests match "{{ q }}".{% else %}No usage data yet.{% endif %}</div>
         {% endif %}
     </div>
 </div>

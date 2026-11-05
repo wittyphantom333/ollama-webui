@@ -82,14 +82,20 @@
     <div class="btn-group btn-group-sm" role="group">
         {% for p, lbl in DATE_PRESETS %}
         <a class="btn {{ 'btn-primary' if preset == p else 'btn-outline-secondary' }}"
-           href="{{ url_for('api.admin_events', preset=p) }}{{ ('&event=' ~ event_filter) if event_filter else '' }}">{{ lbl }}</a>
+           href="{{ url_for('api.admin_events', preset=p) }}{{ ('&event=' ~ event_filter) if event_filter else '' }}{{ ('&q=' ~ q) if q else '' }}">{{ lbl }}</a>
         {% endfor %}
     </div>
     <span class="text-muted small ms-1">or</span>
     <input type="date" name="start" value="{{ start_val }}" class="form-control form-control-sm" style="width:auto;">
     <span class="text-muted">→</span>
     <input type="date" name="end" value="{{ end_val }}" class="form-control form-control-sm" style="width:auto;">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search events, metadata, run id…"
+           class="form-control form-control-sm" style="width:auto; min-width:220px;">
     <button type="submit" class="btn btn-sm btn-primary">Apply</button>
+    {% if q %}
+    <a href="{{ url_for('api.admin_events', event=event_filter, preset=preset, start=start_val, end=end_val) }}"
+       class="btn btn-sm btn-outline-secondary">Clear search</a>
+    {% endif %}
 </form>
 
 <!-- Summary cards -->
@@ -247,9 +253,13 @@
 {% else %}
 <div class="card text-center text-muted py-5">
     <i class="fas fa-wave-square fa-2x mb-3"></i>
+    {% if q %}
+    <p>No events match "{{ q }}"{% if event_filter %} for <code>{{ event_filter }}</code>{% endif %}.</p>
+    {% else %}
     <p>No events recorded{% if event_filter %} for <code>{{ event_filter }}</code>{% endif %} yet.</p>
     <p class="small">CLI events arrive when running <code>vivus</code> with
        <code>VIVUS_CODE_ENABLE_EVENT_LOGGING=1</code> (default in the launcher).</p>
+    {% endif %}
 </div>
 {% endif %}
 {% endblock %}
