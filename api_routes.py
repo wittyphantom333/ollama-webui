@@ -83,7 +83,9 @@ def _available_model_names():
         names = []
     if not names:
         names = list(CLOUD_SUBAGENT_MODELS)
-    return names
+    import app as _app
+    names.extend(model['name'] for model in _app.colibri_catalog()['models'])
+    return sorted(set(names))
 
 
 def _cloud_model_names():
@@ -1993,8 +1995,14 @@ def usage():
         tier_perf = tier_perf.filter(UsageRecord.user_id == current_user.id)
     tier_perf = tier_perf.group_by(UsageRecord.model).all()
 
-    # --- Recent queries (within the selected range, last 100) ---
-    recent = base_q.order_by(UsageRecord.created_at.desc()).limit(100).all()
+    # --- Recent queries (within the selected range; ?limit= selectable) ---
+    # Default stays 100; the UI exposes a selector up to 1000. Clamped 1..1000
+    # server-side so a hand-edited ?limit= can't render unbounded rows.
+    try:
+        recent_limit = min(max(int(request.args.get('limit', 100)), 1), 1000)
+    except (TypeError, ValueError):
+        recent_limit = 100
+    recent = base_q.order_by(UsageRecord.created_at.desc()).limit(recent_limit).all()
 
     # Build user map for admin view (username lookup for recent requests)
     user_map = {}
@@ -2009,7 +2017,7 @@ def usage():
         totals=totals, users_data=users_data, tool_usage=tool_usage,
         stop_stats=stop_stats, error_stats=error_stats,
         daily=daily, tier_perf=tier_perf,
-        recent=recent, is_admin=is_admin, user_map=user_map,
+        recent=recent, recent_limit=recent_limit, is_admin=is_admin, user_map=user_map,
         q=q_text,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
     )
@@ -2156,12 +2164,16 @@ def user_usage(user_id):
         })
     session_summaries.reverse()
 
-    # Recent requests
-    recent = base_q.order_by(UsageRecord.created_at.desc()).limit(100).all()
+    # Recent requests — ?limit= selectable (default 100, clamped 1..1000).
+    try:
+        recent_limit = min(max(int(request.args.get('limit', 100)), 1), 1000)
+    except (TypeError, ValueError):
+        recent_limit = 100
+    recent = base_q.order_by(UsageRecord.created_at.desc()).limit(recent_limit).all()
 
     return render_template('user_usage.html',
         user=user, totals=totals, tool_usage=tool_usage,
-        sessions=session_summaries, recent=recent,
+        sessions=session_summaries, recent=recent, recent_limit=recent_limit,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
     )
 

@@ -67,6 +67,12 @@
     <input type="date" name="end" value="{{ end_val }}" class="form-control form-control-sm" style="width:auto;">
     <input type="search" name="q" value="{{ q }}" placeholder="Search query, model, tool, error…"
            class="form-control form-control-sm" style="width:auto; min-width:220px;">
+    <label class="text-muted small ms-1">Rows</label>
+    <select name="limit" class="form-select form-select-sm" style="width:auto;">
+        {% for n in [100, 250, 500, 1000] %}
+        <option value="{{ n }}" {{ 'selected' if recent_limit == n else '' }}>{{ n }}</option>
+        {% endfor %}
+    </select>
     <button type="submit" class="btn btn-sm btn-primary">Apply</button>
     {% if q %}
     <a href="{{ url_for('api.usage', preset=preset, start=start_val, end=end_val) }}"

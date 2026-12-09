@@ -52,6 +52,12 @@
     <input type="date" name="start" value="{{ start_val }}" class="form-control form-control-sm" style="width:auto;">
     <span class="text-muted">→</span>
     <input type="date" name="end" value="{{ end_val }}" class="form-control form-control-sm" style="width:auto;">
+    <label class="text-muted small ms-1">Rows</label>
+    <select name="limit" class="form-select form-select-sm" style="width:auto;">
+        {% for n in [100, 250, 500, 1000] %}
+        <option value="{{ n }}" {{ 'selected' if recent_limit == n else '' }}>{{ n }}</option>
+        {% endfor %}
+    </select>
     <button type="submit" class="btn btn-sm btn-primary">Apply</button>
 </form>
 
