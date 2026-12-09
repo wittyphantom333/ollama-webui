@@ -112,9 +112,7 @@ def _cloud_model_names():
         names = []
     if not names:
         names = list(CLOUD_SUBAGENT_MODELS)
-    import app as _app
-    names.extend(model['name'] for model in _app.colibri_catalog()['models'])
-    return sorted(set(names))
+    return names
 
 
 def _merged_feature_flags(user):
