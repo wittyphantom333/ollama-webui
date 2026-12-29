@@ -15,6 +15,7 @@ A web interface for managing Ollama models and generating text using Python Flas
 - Compare model versions and check for updates
 - Display real-time changelog from GitHub releases
 - Responsive UI with modern design for desktop and mobile
+- Experimental, opt-in Colibri backend for chat and read-only model discovery
 
 ## Screenshots
 
@@ -91,6 +92,52 @@ python app.py
 3. Open your browser and navigate to:
    - Standard install: `http://127.0.0.1:5000`
    - Docker: `http://127.0.0.1:5000`
+
+## Experimental Colibri backend
+
+Ollama remains the default. Start a current
+[Colibri](https://github.com/JustVugg/colibri) server separately with a
+chat/tool-capable model and a context sized for your workload (for example
+`coli serve --ctx 65536`). Add to the portal `.env`:
+
+```dotenv
+COLIBRI_ENABLED=1
+COLIBRI_URL=http://127.0.0.1:8000
+COLIBRI_API_KEY=
+```
+
+The key must match Colibri's `COLI_API_KEY` if set. Use a private/loopback
+address, or authenticated HTTPS remotely. In Docker, use the backend's
+container/host address, not the portal container's localhost.
+
+Restart the portal. On **Chat**, choose **Colibri (experimental)** and its
+model. **Models** shows a separate read-only Colibri section with a refresh
+action and chat links; Ollama's management controls and Generate playground
+remain Ollama-only. Failures are shown explicitly. Colibri models must
+advertise a positive `context_length` or `max_model_len`; image-only/decision
+engines are not offered.
+
+On the hosted deployment, Colibri runs on `127.0.0.1:8002` and is configured
+through a mode-600 `.env.colibri` loaded by a systemd EnvironmentFile override
+after `.env`. The deploy script preserves this file. Chat advertises
+`colibri/qwen3.8-27b-colibri`; both the public model picker and a real streamed
+browser-chat reply were verified after rollout.
+
+For the Vivus CLI/extension, also enable the same backend on the separately
+deployed Vivus proxy. Models are selected as `colibri/<upstream-id>` and appear
+in the existing model picker and group per-agent model dropdowns. The proxy
+uses its own server-held Colibri key; it never sends a user's Vivus key there.
+
+Tool compatibility depends on the engine, requests may queue, and disk-tiered
+models can be slow. Browser playground chat talks directly to the configured
+backend and, like existing Ollama web chat, does not create proxy usage records.
+Validate a real tool-use session before enabling this for general use.
+
+Focused regression tests (isolated in-memory DB, mocked backend):
+
+```bash
+.venv/bin/python -m unittest test_colibri -v
+```
 
 ## Features in Detail
 

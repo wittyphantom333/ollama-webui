@@ -8,6 +8,7 @@ import time
 import hashlib
 import subprocess
 from threading import Lock
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 import base64
 from flask_wtf.csrf import CSRFProtect
@@ -42,10 +43,13 @@ app.register_blueprint(auth_bp)
 app.register_blueprint(api_bp)
 app.register_blueprint(oauth_bp)
 app.register_blueprint(mcp_bp)
+from site_sync import site_sync_bp
+app.register_blueprint(site_sync_bp)
 
 # Exempt proxy-facing API endpoints from CSRF (they use API keys)
 csrf.exempt(api_bp)
 csrf.exempt(mcp_bp)
+csrf.exempt(site_sync_bp)
 
 
 # Timestamps are stored as UTC (models._utcnow). Render the UTC instant into a
@@ -193,6 +197,71 @@ with app.app_context():
 # Ollama API base URL
 OLLAMA_API_BASE = os.getenv('OLLAMA_API_BASE', 'http://127.0.0.1:11434')
 OLLAMA_API_URL = f"{OLLAMA_API_BASE}/api"
+COLIBRI_ENABLED = os.getenv('COLIBRI_ENABLED', '0')
+if COLIBRI_ENABLED not in ('0', '1'):
+    raise ValueError('COLIBRI_ENABLED must be 0 or 1')
+COLIBRI_ENABLED = COLIBRI_ENABLED == '1'
+COLIBRI_API_BASE = os.getenv('COLIBRI_URL', 'http://127.0.0.1:8000').rstrip('/')
+if COLIBRI_API_BASE.endswith('/v1'):
+    COLIBRI_API_BASE = COLIBRI_API_BASE[:-3]
+if COLIBRI_ENABLED:
+    _colibri_url = urlsplit(COLIBRI_API_BASE)
+    if (_colibri_url.scheme not in ('http', 'https') or not _colibri_url.netloc
+            or _colibri_url.username or _colibri_url.password or _colibri_url.query or _colibri_url.fragment):
+        raise ValueError('COLIBRI_URL must be an HTTP(S) base URL without credentials, query or fragment')
+
+
+def colibri_headers():
+    headers = {'Content-Type': 'application/json', 'anthropic-version': '2023-06-01'}
+    key = os.getenv('COLIBRI_API_KEY')
+    if key:
+        headers['x-api-key'] = key
+    return headers
+
+
+_colibri_cache = None
+_colibri_cache_until = 0
+_colibri_lock = Lock()
+
+
+def colibri_catalog(refresh=False):
+    """Keep the experimental catalog separate from Ollama's management API."""
+    global _colibri_cache, _colibri_cache_until
+    if not COLIBRI_ENABLED:
+        return {'enabled': False, 'models': [], 'error': None}
+    with _colibri_lock:
+        if not refresh and _colibri_cache is not None and time.monotonic() < _colibri_cache_until:
+            return _colibri_cache
+        catalog = {'enabled': True, 'models': [], 'error': None}
+        try:
+            response = requests.get(f'{COLIBRI_API_BASE}/v1/models', headers=colibri_headers(), timeout=3, allow_redirects=False)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+                raise ValueError('Invalid Colibri model list: expected data array')
+            for model in payload['data']:
+                if not isinstance(model, dict) or not isinstance(model.get('id'), str) or not model['id']:
+                    raise ValueError('Invalid Colibri model ID')
+                if 'capabilities' in model and not isinstance(model['capabilities'], list):
+                    raise ValueError('Invalid Colibri model capabilities')
+                if 'capabilities' in model and 'chat' not in model['capabilities']:
+                    continue
+                context = model.get('context_length', model.get('max_model_len'))
+                if not isinstance(context, int) or isinstance(context, bool) or context <= 0:
+                    raise ValueError('Colibri chat models must advertise a positive context_length; update the Colibri server')
+                catalog['models'].append({
+                    'name': f"colibri/{model['id']}",
+                    'label': f"Colibri (experimental) - {model['id']}",
+                    'backend': 'colibri',
+                    'context_length': context,
+                })
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            app.logger.warning('Colibri model discovery unavailable: %s', exc)
+            catalog['models'] = []
+            catalog['error'] = str(exc)
+        _colibri_cache = catalog
+        _colibri_cache_until = time.monotonic() + 15
+        return catalog
 
 def ollama_headers():
     """Return headers for Ollama API requests, injecting the cloud token when configured."""
@@ -322,6 +391,7 @@ def model_display_context():
 @app.route('/models')
 @login_required
 def models():
+    colibri = colibri_catalog(refresh=request.args.get('refresh') == '1')
     try:
         from datetime import datetime
         
@@ -369,13 +439,13 @@ def models():
             elif sort_by == 'modified':
                 models_list.sort(key=lambda x: x.get('modified_at', ''), reverse=(sort_order == 'desc'))
             
-            return render_template('models.html', models=models_list, sort_by=sort_by, sort_order=sort_order, unlisted=get_unlisted_models())
+            return render_template('models.html', models=models_list, sort_by=sort_by, sort_order=sort_order, unlisted=get_unlisted_models(), colibri=colibri)
         else:
             flash("Ollama did not respond in time. Showing an empty model list.", "warning")
-            return render_template('models.html', models=[], sort_by='name', sort_order='asc', unlisted=set())
+            return render_template('models.html', models=[], sort_by='name', sort_order='asc', unlisted=set(), colibri=colibri)
     except Exception as e:
         flash(f"Error connecting to Ollama API: {str(e)}", "danger")
-        return render_template('models.html', models=[], sort_by='name', sort_order='asc', unlisted=set())
+        return render_template('models.html', models=[], sort_by='name', sort_order='asc', unlisted=set(), colibri=colibri)
 
 @app.route('/model-settings')
 @login_required
@@ -1002,9 +1072,11 @@ def chat():
     # Get available models for the dropdown
     tags_data = cached_ollama('/tags')
     if tags_data is None:
-        flash("Ollama did not respond in time. Model list may be empty.", "warning")
-        return render_template('chat.html', models=[])
-    return render_template('chat.html', models=tags_data.get('models', []))
+        flash("Ollama did not respond in time. Its model list is unavailable.", "warning")
+    models = [{**model, 'backend': 'ollama'} for model in (tags_data or {}).get('models', [])]
+    colibri = colibri_catalog()
+    models.extend(colibri['models'])
+    return render_template('chat.html', models=models, colibri=colibri)
 
 @app.route('/api/chat', methods=['POST'])
 @login_required
@@ -1017,7 +1089,34 @@ def api_chat():
     
     # Format message for Ollama API
     messages = conversation + [{"role": "user", "content": message}]
-    
+
+    if isinstance(model, str) and model.startswith('colibri/'):
+        catalog = colibri_catalog()
+        if not catalog['enabled']:
+            return jsonify({'error': 'Experimental Colibri backend is disabled'}), 503
+        if catalog['error']:
+            return jsonify({'error': f"Colibri unavailable: {catalog['error']}"}), 503
+        if not any(item['name'] == model for item in catalog['models']):
+            return jsonify({'error': f'Unknown Colibri model: {model}'}), 404
+        if stream:
+            return stream_colibri_response(model, messages)
+        try:
+            with requests.post(
+                f'{COLIBRI_API_BASE}/v1/messages', headers=colibri_headers(),
+                json={'model': model[len('colibri/'):], 'messages': messages,
+                      'max_tokens': 1024, 'stream': False},
+                timeout=OLLAMA_INFER_TIMEOUT, allow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                result = response.json()
+                if result.get('type') != 'message' or not isinstance(result.get('content'), list):
+                    raise ValueError('Invalid Colibri Messages API response')
+                text = ''.join(block['text'] for block in result['content'] if block.get('type') == 'text')
+                return jsonify({'response': text, 'conversation': messages + [{'role': 'assistant', 'content': text}]})
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            app.logger.warning('Colibri chat failed: %s', exc)
+            return jsonify({'error': f'Colibri chat failed: {exc}'}), 502
+
     if stream:
         return stream_chat_response(model, messages)
     
@@ -1082,6 +1181,48 @@ def stream_chat_response(model, messages):
             yield f"data: {json.dumps({'error': str(e)})}\n\n"
             
     return app.response_class(generate(), mimetype='text/event-stream')
+
+
+def stream_colibri_response(model, messages):
+    def generate():
+        content = ''
+        try:
+            yield ': ping\n\n'
+            with requests.post(
+                f'{COLIBRI_API_BASE}/v1/messages', headers=colibri_headers(),
+                json={'model': model[len('colibri/'):], 'messages': messages,
+                      'max_tokens': 1024, 'stream': True},
+                stream=True, timeout=(OLLAMA_STREAM_CONNECT, 1800), allow_redirects=False,
+            ) as response:
+                response.raise_for_status()
+                if 'text/event-stream' not in response.headers.get('Content-Type', ''):
+                    raise ValueError('Colibri did not return an Anthropic event stream')
+                response.encoding = 'utf-8'
+                data_lines = []
+                for line in response.iter_lines(decode_unicode=True):
+                    if line.startswith('data:'):
+                        data_lines.append(line[5:].lstrip())
+                    elif not line and data_lines:
+                        event = json.loads('\n'.join(data_lines))
+                        data_lines = []
+                        if event.get('type') == 'error':
+                            raise ValueError(event.get('error', {}).get('message', 'Colibri streaming error'))
+                        if event.get('type') == 'ping':
+                            yield ': ping\n\n'
+                        elif event.get('type') == 'content_block_delta' and event.get('delta', {}).get('type') == 'text_delta':
+                            delta = event['delta']['text']
+                            content += delta
+                            yield f"data: {json.dumps({'delta': delta, 'content': content})}\n\n"
+                        elif event.get('type') == 'message_stop':
+                            conversation = messages + [{'role': 'assistant', 'content': content}]
+                            yield f"data: {json.dumps({'done': True, 'conversation': conversation})}\n\n"
+                            return
+                raise ValueError('Colibri stream ended without message_stop')
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            app.logger.warning('Colibri streaming chat failed: %s', exc)
+            yield f"data: {json.dumps({'error': f'Colibri chat failed: {exc}'})}\n\n"
+
+    return app.response_class(generate(), mimetype='text/event-stream', headers={'Cache-Control': 'no-cache'})
 
 @app.route('/generate')
 @login_required

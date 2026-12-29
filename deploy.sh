@@ -25,6 +25,7 @@ tar -cz \
     --exclude='.venv' \
     --exclude='venv' \
     --exclude='instance' \
+    --exclude='.env.colibri' \
     --exclude='*.log' \
     -f - . | ssh "$SSH_TARGET" "cd ${REMOTE_DIR} && tar -xz"
 

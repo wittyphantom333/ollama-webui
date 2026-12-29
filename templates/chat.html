@@ -91,7 +91,7 @@
 <div class="container">
     <div class="row mb-3">
         <div class="col-12">
-            <h1>Chat with Ollama</h1>
+            <h1>Chat</h1>
         </div>
     </div>
 
@@ -101,6 +101,22 @@
                 <div class="card-body">
                     <h5 class="card-title">Model Selection</h5>
                     <div class="mb-3">
+                        <label for="backend-select" class="form-label">Backend</label>
+                        <select class="form-select" id="backend-select">
+                            <option value="ollama">Ollama</option>
+                            <option value="colibri" {% if not colibri.enabled %}disabled{% endif %}
+                                {% if request.args.get('model', '').startswith('colibri/') and colibri.enabled %}selected{% endif %}>
+                                Colibri (experimental){% if not colibri.enabled %} - disabled{% endif %}
+                            </option>
+                        </select>
+                    </div>
+                    {% if colibri.enabled %}
+                    <div class="alert alert-warning small">
+                        {% if colibri.error %}Colibri unavailable: {{ colibri.error }}
+                        {% else %}Colibri is experimental. Tool support depends on the engine; requests may queue.{% endif %}
+                    </div>
+                    {% endif %}
+                    <div class="mb-3">
                         <label for="model-filter" class="form-label">Filter models</label>
                         <input type="text" class="form-control" id="model-filter" placeholder="Type to filter...">
                     </div>
@@ -109,7 +125,7 @@
                         <select class="form-select" id="model-select" size="5">
                             <option value="" disabled selected>Select a model</option>
                             {% for model in models %}
-                            <option value="{{ model.name }}" {% if request.args.get('model') == model.name %}selected{% endif %}>{{ model_display_metadata.get(model.name, {}).get('display_name') or model.name }}</option>
+                            <option value="{{ model.name }}" data-backend="{{ model.backend }}" {% if request.args.get('model') == model.name %}selected{% endif %}>{{ model_display_metadata.get(model.name, {}).get('display_name') or model.label or model.name }}</option>
                             {% endfor %}
                         </select>
                     </div>
@@ -146,6 +162,7 @@
 <script>
     document.addEventListener('DOMContentLoaded', function() {
         const modelSelect = document.getElementById('model-select');
+        const backendSelect = document.getElementById('backend-select');
         const modelFilter = document.getElementById('model-filter');
         const chatMessages = document.getElementById('chat-messages');
         const messageInput = document.getElementById('message-input');
@@ -159,27 +176,29 @@
         const allModelOptions = Array.from(modelSelect.options).filter(opt => opt.value !== '');
 
         // Model filter functionality
-        modelFilter.addEventListener('input', function() {
-            const filterText = this.value.toLowerCase();
-            const defaultOption = modelSelect.options[0];
+        function filterModels() {
+            const filterText = modelFilter.value.toLowerCase();
+            const selectedModel = modelSelect.value;
 
-            // Clear all options except the default one
             modelSelect.innerHTML = '';
-            modelSelect.add(defaultOption);
+            modelSelect.add(new Option('Select a model', ''));
 
-            // Add filtered options
             allModelOptions.forEach(option => {
-                if (option.textContent.toLowerCase().includes(filterText)) {
+                if (option.dataset.backend === backendSelect.value && option.textContent.toLowerCase().includes(filterText)) {
                     modelSelect.add(option.cloneNode(true));
                 }
             });
+            modelSelect.value = Array.from(modelSelect.options).some(option => option.value === selectedModel) ? selectedModel : '';
 
-            // If there's only one match (besides default), select it
             if (modelSelect.options.length === 2 && filterText !== '') {
                 modelSelect.selectedIndex = 1;
+            }
+            if (modelSelect.value !== selectedModel) {
                 modelSelect.dispatchEvent(new Event('change'));
             }
-        });
+        }
+        modelFilter.addEventListener('input', filterModels);
+        backendSelect.addEventListener('change', filterModels);
         
         // Enable input when model is selected
         modelSelect.addEventListener('change', function() {
@@ -195,6 +214,7 @@
             chatMessages.innerHTML = '';
             conversation = [];
         });
+        filterModels();
         
         // Initialize if model is preselected from URL
         if (modelSelect.value) {
@@ -234,6 +254,9 @@
             messageInput.value = '';
             
             isProcessing = true;
+            backendSelect.disabled = true;
+            modelSelect.disabled = true;
+            modelFilter.disabled = true;
             messageInput.disabled = true;
             sendButton.disabled = true;
             
@@ -267,22 +290,29 @@
                     stream: true
                 })
             })
-            .then(response => {
+            .then(async response => {
+                if (!response.ok) {
+                    const error = await response.json();
+                    throw new Error(error.error || `Chat failed: HTTP ${response.status}`);
+                }
                 const reader = response.body.getReader();
                 const decoder = new TextDecoder();
+                let pending = '';
+                let completed = false;
                 
                 function processStream() {
                     return reader.read().then(({ done, value }) => {
                         if (done) {
+                            if (!completed) throw new Error('Chat stream ended before completion');
                             return;
                         }
                         
-                        const chunk = decoder.decode(value, { stream: true });
-                        const lines = chunk.split('\n\n');
+                        pending += decoder.decode(value, { stream: true });
+                        const lines = pending.split('\n\n');
+                        pending = lines.pop();
                         
                         for (let line of lines) {
                             if (line.startsWith('data: ')) {
-                                try {
                                     const data = JSON.parse(line.substring(6));
                                     
                                     if (data.error) {
@@ -292,6 +322,8 @@
                                         }
                                         addErrorMessage(data.error);
                                         resetUI();
+                                        completed = true;
+                                        reader.cancel();
                                         return;
                                     }
                                     
@@ -318,11 +350,10 @@
                                         
                                         // Reset UI
                                         resetUI();
+                                        completed = true;
+                                        reader.cancel();
                                         return;
                                     }
-                                } catch (e) {
-                                    // Invalid JSON, ignore this line
-                                }
                             }
                         }
                         
@@ -345,6 +376,9 @@
             
             function resetUI() {
                 isProcessing = false;
+                backendSelect.disabled = false;
+                modelSelect.disabled = false;
+                modelFilter.disabled = false;
                 messageInput.disabled = false;
                 sendButton.disabled = false;
                 messageInput.focus();

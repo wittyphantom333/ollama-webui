@@ -96,7 +96,7 @@
 <div class="container-fluid">
     <div class="mb-4">
         <div class="d-flex justify-content-between align-items-center">
-            <h1>Local Models</h1>
+            <h1>Models</h1>
             <div>
                 <a href="{{ url_for('model_settings') }}" class="btn btn-outline-secondary me-2">
                     <i class="fas fa-sliders-h me-1"></i> Proxy Settings
@@ -114,6 +114,31 @@
         <p class="text-muted">Models available on this server</p>
     </div>
 
+    <div class="card mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Colibri <span class="badge bg-warning text-dark">Experimental</span></span>
+            <a href="{{ url_for('models', refresh='1') }}" class="btn btn-sm btn-outline-secondary">Refresh backend</a>
+        </div>
+        <div class="card-body">
+            {% if not colibri.enabled %}
+            <p class="mb-0 text-muted">Disabled. Configure <code>COLIBRI_ENABLED=1</code> and <code>COLIBRI_URL</code> on the portal and proxy to enable this second backend.</p>
+            {% elif colibri.error %}
+            <div class="alert alert-warning mb-0">Colibri unavailable: {{ colibri.error }}</div>
+            {% else %}
+            <p class="text-muted">Managed by Colibri, not Ollama. Tool support depends on the active engine; requests may queue.</p>
+            {% for model in colibri.models %}
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <div><code>{{ model.name }}</code> <span class="text-muted small">({{ model.context_length }} tokens)</span></div>
+                <a class="btn btn-sm btn-outline-primary" href="{{ url_for('chat', model=model.name) }}">Chat</a>
+            </div>
+            {% else %}
+            <p class="mb-0 text-muted">No chat-capable models are currently advertised by Colibri.</p>
+            {% endfor %}
+            {% endif %}
+        </div>
+    </div>
+
+    <h2 class="h4">Ollama</h2>
     {% if models %}
     <div class="mb-3">
         <div class="d-flex justify-content-end align-items-center">
