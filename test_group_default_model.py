@@ -21,6 +21,9 @@ class GroupDefaultModelTests(unittest.TestCase):
         cls.api = importlib.import_module('api_routes')
         from models import Group, User, db
         with cls.portal.app.app_context():
+            # Another test class in the same process may have dropped the
+            # shared in-memory schema in its teardown.
+            db.create_all()
             admin = User(username='gdm-admin', email='gdm-admin@example.invalid', password_hash='unused', is_admin=True)
             group = Group(name='gdm-pro', agent_models={'Explore': 'gemma4:cloud'}, feature_flags={})
             db.session.add_all([admin, group])
@@ -32,10 +35,11 @@ class GroupDefaultModelTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        # No drop_all: the in-memory database dies with the process, and
+        # dropping it would break test classes that run after this one.
         with cls.portal.app.app_context():
             from models import db
             db.session.remove()
-            db.drop_all()
 
     def setUp(self):
         self.client = self.portal.app.test_client()
