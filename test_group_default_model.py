@@ -42,6 +42,17 @@ class GroupDefaultModelTests(unittest.TestCase):
             db.session.remove()
 
     def setUp(self):
+        # Never reach a real Ollama/proxy from tests.
+        for target, value in (('_available_model_names', ['qwen4:35b-a3b-q4_K_M', 'gemma4:cloud']),
+                              ('_cloud_catalog_model_ids', ['gemma4:cloud', 'kimi-k2.7-code:cloud'])):
+            p = patch.object(self.api, target, return_value=value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.pulls = []
+        pull = patch.object(self.api, '_pull_missing_cloud_models',
+                            side_effect=lambda models: (self.pulls.append(sorted(m for m in models if m)) or ([], [])))
+        pull.start()
+        self.addCleanup(pull.stop)
         self.client = self.portal.app.test_client()
         with self.client.session_transaction() as session:
             session['_user_id'] = str(self.admin_id)
@@ -86,13 +97,51 @@ class GroupDefaultModelTests(unittest.TestCase):
 
     def test_pages_show_default_model(self):
         self.save('qwen4:35b-a3b-q4_K_M')
-        with patch.object(self.api, '_available_model_names', return_value=['qwen4:35b-a3b-q4_K_M']), \
-                patch.object(self.api, '_cloud_model_names', return_value=[]):
-            edit = self.client.get(f'/admin/groups/{self.group_id}/edit').get_data(as_text=True)
-        self.assertIn('name="default_model"', edit)
-        self.assertIn('value="qwen4:35b-a3b-q4_K_M"', edit)
+        edit = self.client.get(f'/admin/groups/{self.group_id}/edit').get_data(as_text=True)
+        self.assertIn('<select name="default_model"', edit)
+        self.assertIn('<option value="qwen4:35b-a3b-q4_K_M" selected>', edit)
         listing = self.client.get('/admin/groups').get_data(as_text=True)
         self.assertIn('<code>qwen4:35b-a3b-q4_K_M</code>', listing)
+
+    def test_dropdowns_list_installed_and_cloud_models(self):
+        edit = self.client.get(f'/admin/groups/{self.group_id}/edit').get_data(as_text=True)
+        explore = edit[edit.index('name="agent__Explore"'):]
+        explore = explore[:explore.index('</select>')]
+        self.assertIn('<optgroup label="Installed on this box">', explore)
+        self.assertIn('<option value="gemma4:cloud" selected>', explore)
+        self.assertIn('<optgroup label="Ollama Cloud — added when you save">', explore)
+        self.assertIn('<option value="kimi-k2.7-code:cloud">', explore)
+        self.assertIn('<option value="inherit">', explore)
+        self.assertNotIn('<option value="gemma4:cloud">', explore[explore.index('Ollama Cloud'):])
+
+    def test_save_pulls_selected_models(self):
+        self.client.post(f'/admin/groups/{self.group_id}/update', data={
+            'name': 'gdm-pro', 'agent__Explore': 'gemma4:cloud', 'agent__reviewer': 'kimi-k2.7-code:cloud',
+            'default_model': 'qwen4:35b-a3b-q4_K_M',
+        })
+        self.assertEqual(self.pulls[-1], ['gemma4:cloud', 'kimi-k2.7-code:cloud', 'qwen4:35b-a3b-q4_K_M'])
+
+
+class PullMissingCloudModelsTests(unittest.TestCase):
+    def test_pulls_only_missing_cloud_models(self):
+        api = importlib.import_module('api_routes')
+        calls = []
+
+        class Resp:
+            def __init__(self, ok): self.ok, self.status_code, self.content = ok, 200 if ok else 500, b'x'
+            def json(self): return {'status': 'success'} if self.ok else {'error': 'file does not exist'}
+
+        def fake_post(url, json=None, **_):
+            calls.append(json['model'])
+            return Resp(json['model'] != 'nope:cloud')
+
+        with patch.object(api, '_available_model_names', return_value=['gemma4:cloud']), \
+                patch('requests.post', side_effect=fake_post):
+            pulled, failed = api._pull_missing_cloud_models(
+                ['gemma4:cloud', 'kimi-k2.7-code:cloud', 'qwen4:35b-a3b-q4_K_M', 'nope:cloud', '', 'inherit'])
+        self.assertEqual(sorted(calls), ['kimi-k2.7-code:cloud', 'nope:cloud'])
+        self.assertEqual(pulled, ['kimi-k2.7-code:cloud'])
+        self.assertEqual([m for m, _ in failed], ['nope:cloud'])
 
 
 if __name__ == '__main__':

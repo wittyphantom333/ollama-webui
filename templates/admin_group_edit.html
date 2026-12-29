@@ -1,5 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Edit Group — {{ group.name }}{% endblock %}
+{% macro model_select(name, current, blank_label, allow_inherit=False, style='') -%}
+<select name="{{ name }}" class="form-select form-select-sm"{% if style %} style="{{ style }}"{% endif %}>
+    <option value=""{% if not current %} selected{% endif %}>{{ blank_label }}</option>
+    {% if allow_inherit %}<option value="inherit"{% if current == 'inherit' %} selected{% endif %}>inherit — the member's own main model</option>{% endif %}
+    {% if current and current != 'inherit' and current not in installed_models and current not in cloud_addable_models %}
+    <optgroup label="Current setting (not available)">
+        <option value="{{ current }}" selected>{{ current }}</option>
+    </optgroup>
+    {% endif %}
+    <optgroup label="Installed on this box">
+        {% for m in installed_models %}<option value="{{ m }}"{% if current == m %} selected{% endif %}>{{ m }}</option>{% endfor %}
+    </optgroup>
+    {% if cloud_addable_models %}
+    <optgroup label="Ollama Cloud — added when you save">
+        {% for m in cloud_addable_models %}<option value="{{ m }}"{% if current == m %} selected{% endif %}>{{ m }}</option>{% endfor %}
+    </optgroup>
+    {% endif %}
+</select>
+{%- endmacro %}
+
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h2 class="mb-0"><i class="fas fa-layer-group me-2"></i>Group: {{ group.name }}</h2>
@@ -11,11 +31,6 @@
 <form method="POST" action="{{ url_for('api.update_group', group_id=group.id) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-    <!-- Shared datalist of available models -->
-    <datalist id="model-options">
-        <option value="inherit">inherit (use the user's main model)</option>
-        {% for m in available_models %}<option value="{{ m }}"></option>{% endfor %}
-    </datalist>
 
     <div class="card mb-3">
         <div class="card-body">
@@ -32,9 +47,6 @@
         </div>
     </div>
 
-    <datalist id="main-model-options">
-        {% for m in available_models %}<option value="{{ m }}"></option>{% endfor %}
-    </datalist>
 
     <div class="card mb-3">
         <div class="card-header"><i class="fas fa-comments me-2"></i>Default main model <span class="text-muted small">(optional)</span></div>
@@ -44,9 +56,7 @@
                 A member's own <code>/model</code> choice (or <code>VIVUS_MODEL</code>) always wins;
                 <code>/model</code> → <em>Default</em> returns them to this. Blank = the CLI's built-in fallback.
             </p>
-            <input type="text" list="main-model-options" name="default_model" class="form-control" style="max-width:360px"
-                   value="{{ group.feature_flags.get(default_model_flag, '') if group.feature_flags else '' }}"
-                   placeholder="default: CLI fallback">
+            {{ model_select('default_model', group.feature_flags.get(default_model_flag, '') if group.feature_flags else '', '— CLI fallback —', style='max-width:360px') }}
         </div>
     </div>
 
@@ -54,17 +64,15 @@
         <div class="card-header"><i class="fas fa-robot me-2"></i>Per-agent models</div>
         <div class="card-body">
             <p class="text-muted small mb-3">
-                Choose the model each agent type runs on. Leave blank to use the CLI's baked task-aligned
-                default (shown as the placeholder). Enter <code>inherit</code> to run that agent on the
-                user's own main model. You can type any model the proxy serves, or pick from the list.
+                Choose the model each agent type runs on. <em>default</em> uses the CLI's built-in choice;
+                <em>inherit</em> runs the agent on the member's own main model. Models under
+                <em>Ollama Cloud</em> aren't on this box yet — they're added when you save.
             </p>
             <div class="row g-2">
                 {% for agent_type, label, default in agent_types %}
                 <div class="col-md-6">
                     <label class="form-label small mb-1">{{ label }}<br><code class="text-muted">{{ agent_type }}</code></label>
-                    <input type="text" list="model-options" name="agent__{{ agent_type }}" class="form-control form-control-sm"
-                           value="{{ group.agent_models.get(agent_type, '') if group.agent_models else '' }}"
-                           placeholder="default: {{ default }}">
+                    {{ model_select('agent__' ~ agent_type, group.agent_models.get(agent_type, '') if group.agent_models else '', ('default: ' ~ default) if default else 'default: main model', allow_inherit=True) }}
                 </div>
                 {% endfor %}
             </div>
@@ -78,12 +86,7 @@
                 Used for any agent type with no explicit model above (and that has no baked default).
                 Applies to every member of this group — there is no per-user override.
             </p>
-            <select name="cloud_subagent_model" class="form-select" style="max-width:360px">
-                <option value="">— none (CLI baked defaults) —</option>
-                {% for m in cloud_subagent_models %}
-                <option value="{{ m }}"{% if group.feature_flags and group.feature_flags.get(cloud_subagent_flag) == m %} selected{% endif %}>{{ m }}</option>
-                {% endfor %}
-            </select>
+            {{ model_select('cloud_subagent_model', group.feature_flags.get(cloud_subagent_flag, '') if group.feature_flags else '', '— none (CLI baked defaults) —', style='max-width:360px') }}
         </div>
     </div>
 

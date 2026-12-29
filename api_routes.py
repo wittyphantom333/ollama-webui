@@ -93,6 +93,51 @@ def _available_model_names():
     return sorted(set(names))
 
 
+_CLOUD_MODEL_ID = re.compile(r'^[a-z0-9][a-z0-9._\-/]*(?::[a-z0-9._\-]+)?(?::|-)cloud$', re.IGNORECASE)
+
+
+def _cloud_catalog_model_ids():
+    """Ollama Cloud chat models from the proxy's price table, as Ollama model
+    IDs ("deepseek-v4.1-flash" → "deepseek-v4.1-flash:cloud", "gpt-oss:120b" →
+    "gpt-oss:120b-cloud"). Embedding-only rows (no output price) are skipped."""
+    from pricing import get_price_table
+    ids = []
+    for name, entry in (get_price_table() or {}).items():
+        if not isinstance(entry, dict) or entry.get('output') is None:
+            continue
+        ids.append(f'{name}-cloud' if ':' in name else f'{name}:cloud')
+    return sorted(set(ids))
+
+
+def _model_choices():
+    """(installed, cloud_addable) for the group editor's dropdowns."""
+    installed = _available_model_names()
+    installed_set = set(installed)
+    cloud_addable = [m for m in _cloud_catalog_model_ids() if m not in installed_set]
+    return installed, cloud_addable
+
+
+def _pull_missing_cloud_models(models):
+    """Pull any Ollama Cloud model in `models` that isn't installed yet (a tiny
+    manifest, no weights). Returns (pulled, failed[(model, reason)])."""
+    import requests as _requests
+    import app as _app
+    installed = set(_available_model_names())
+    pulled, failed = [], []
+    for model in sorted({m for m in models if m and m not in installed and _CLOUD_MODEL_ID.match(m)}):
+        try:
+            resp = _requests.post(f'{_app.OLLAMA_API_URL}/pull', json={'model': model, 'stream': False},
+                                  headers=_app.ollama_headers(), timeout=90)
+            data = resp.json() if resp.content else {}
+            if resp.ok and data.get('status') == 'success':
+                pulled.append(model)
+            else:
+                failed.append((model, data.get('error') or f'HTTP {resp.status_code}'))
+        except (_requests.RequestException, ValueError) as exc:
+            failed.append((model, str(exc)))
+    return pulled, failed
+
+
 def _cloud_model_names():
     """Installed models that are cloud-hosted rather than local weights, for
     the "fallback cloud subagent model" dropdowns. Cloud models aren't
@@ -2412,11 +2457,14 @@ def edit_group(group_id):
         flash('Admin access required.', 'danger')
         return redirect(url_for('index'))
     group = Group.query.get_or_404(group_id)
+    installed_models, cloud_addable_models = _model_choices()
     return render_template(
         'admin_group_edit.html',
         group=group,
         agent_types=KNOWN_AGENT_TYPES,
-        available_models=_available_model_names(),
+        available_models=installed_models,
+        installed_models=installed_models,
+        cloud_addable_models=cloud_addable_models,
         cloud_subagent_models=_cloud_model_names(),
         cloud_subagent_flag=CLOUD_SUBAGENT_FLAG,
         default_model_flag=DEFAULT_MODEL_FLAG,
@@ -2471,6 +2519,15 @@ def update_group(group_id):
         flags.pop(DEFAULT_MODEL_FLAG, None)
     group.feature_flags = flags
     flag_modified(group, 'feature_flags')
+
+    # Selected Ollama Cloud models that aren't on the box yet are added now, so
+    # members' requests don't fall back to the proxy's default model.
+    pulled, failed = _pull_missing_cloud_models(
+        list(agent_models.values()) + [default_model, cloud_model])
+    if pulled:
+        flash(f'Added to Ollama: {", ".join(pulled)}.', 'info')
+    for model, reason in failed:
+        flash(f'Could not add {model} to Ollama ({reason}); requests for it will fall back to the default model.', 'warning')
 
     # Portal-access permissions (GROUP_CAPABILITIES). Restricted to real
     # superadmins even though 'manage_groups' can reach this route \u2014
