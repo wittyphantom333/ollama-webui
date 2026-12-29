@@ -2000,6 +2000,55 @@ def usage():
         tier_perf = tier_perf.filter(UsageRecord.user_id == current_user.id)
     tier_perf = tier_perf.group_by(UsageRecord.model).all()
 
+    # --- Estimated cost (pricing.py): aggregate per user/model/off-peak in SQL,
+    # then apply Ollama Cloud prices. Off-peak is per record timestamp.
+    from pricing import CostTotals, format_usd, get_price_table, off_peak_sql, record_cost
+    price_table = get_price_table()
+    off_expr = off_peak_sql(UsageRecord.created_at)
+    cost_q = _search(_range(db.session.query(
+        UsageRecord.user_id,
+        UsageRecord.model,
+        off_expr.label('off'),
+        func.coalesce(func.sum(UsageRecord.prompt_tokens), 0).label('prompt'),
+        func.coalesce(func.sum(UsageRecord.completion_tokens), 0).label('completion'),
+        func.count(UsageRecord.id).label('n'),
+    )))
+    if not is_admin:
+        cost_q = cost_q.filter(UsageRecord.user_id == current_user.id)
+    cost_total = CostTotals()
+    cost_by_user = {}
+    model_costs = {}
+    for row in cost_q.group_by(UsageRecord.user_id, UsageRecord.model, off_expr).all():
+        args = (price_table, row.model, row.off, row.prompt, row.completion, row.n)
+        cost_total.add(*args)
+        cost_by_user.setdefault(row.user_id, CostTotals()).add(*args)
+        m = model_costs.setdefault(row.model, {'model': row.model, 'requests': 0, 'prompt': 0, 'completion': 0, 'cost': CostTotals()})
+        m['requests'] += row.n
+        m['prompt'] += row.prompt
+        m['completion'] += row.completion
+        m['cost'].add(*args)
+    model_costs = sorted(model_costs.values(), key=lambda m: (-m['cost'].usd, -m['requests']))
+
+    groups_data = None
+    if users_data is not None:
+        for u in users_data:
+            c = cost_by_user.get(u['user_id'])
+            u['cost'] = c.usd if c else 0.0
+            u['unpriced'] = c.unpriced_requests if c else 0
+        users_data.sort(key=lambda u: -u['cost'])
+        group_of = {u.id: u.group_id for u in User.query.with_entities(User.id, User.group_id).all()}
+        group_names = {g.id: g.name for g in Group.query.all()}
+        groups = {}
+        for u in users_data:
+            gid = group_of.get(u['user_id'])
+            g = groups.setdefault(gid, {'name': group_names.get(gid, 'No group'), 'users': 0, 'requests': 0, 'total_tokens': 0, 'cost': 0.0, 'unpriced': 0})
+            g['users'] += 1
+            g['requests'] += u['requests']
+            g['total_tokens'] += u['total_tokens']
+            g['cost'] += u['cost']
+            g['unpriced'] += u['unpriced']
+        groups_data = sorted(groups.values(), key=lambda g: -g['cost'])
+
     # --- Recent queries (within the selected range; ?limit= selectable) ---
     # Default stays 100; the UI exposes a selector up to 1000. Clamped 1..1000
     # server-side so a hand-edited ?limit= can't render unbounded rows.
@@ -2008,6 +2057,7 @@ def usage():
     except (TypeError, ValueError):
         recent_limit = 100
     recent = base_q.order_by(UsageRecord.created_at.desc()).limit(recent_limit).all()
+    recent_costs = {r.id: record_cost(price_table, r) for r in recent}
 
     # Build user map for admin view (username lookup for recent requests)
     user_map = {}
@@ -2024,8 +2074,15 @@ def usage():
         daily=daily, tier_perf=tier_perf,
         recent=recent, recent_limit=recent_limit, is_admin=is_admin, user_map=user_map,
         q=q_text,
+        cost_total=cost_total, model_costs=model_costs, groups_data=groups_data,
+        recent_costs=recent_costs, usd=format_usd,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
     )
+
+
+def _record_cost_usd(record):
+    from pricing import get_price_table, record_cost
+    return record_cost(get_price_table(), record)
 
 
 @api_bp.route('/request/<int:request_id>')
@@ -2054,6 +2111,7 @@ def request_detail(request_id):
         'prompt_tokens': record.prompt_tokens,
         'completion_tokens': record.completion_tokens,
         'total_tokens': record.total_tokens,
+        'cost_usd': _record_cost_usd(record),
         'duration': record.duration_ms,
         'messages_sent': record.messages_sent,
         'budget_dropped': record.prompt_budget_dropped,
@@ -2152,6 +2210,9 @@ def user_usage(user_id):
     if current_session:
         sessions.append(current_session)
 
+    from pricing import CostTotals, format_usd, get_price_table, off_peak_sql, record_cost
+    price_table = get_price_table()
+
     session_summaries = []
     for s in sessions[-20:]:  # last 20 sessions
         queries = [r.query_summary for r in s if r.query_summary]
@@ -2166,6 +2227,7 @@ def user_usage(user_id):
             'errors': errors,
             'duration_ms': duration,
             'queries': queries[:5],  # first 5 unique queries
+            'cost': sum(c for c in (record_cost(price_table, r) for r in s) if c is not None),
         })
     session_summaries.reverse()
 
@@ -2175,10 +2237,31 @@ def user_usage(user_id):
     except (TypeError, ValueError):
         recent_limit = 100
     recent = base_q.order_by(UsageRecord.created_at.desc()).limit(recent_limit).all()
+    recent_costs = {r.id: record_cost(price_table, r) for r in recent}
+
+    off_expr = off_peak_sql(UsageRecord.created_at)
+    cost_total = CostTotals()
+    model_costs = {}
+    for row in _range(db.session.query(
+        UsageRecord.model,
+        off_expr.label('off'),
+        func.coalesce(func.sum(UsageRecord.prompt_tokens), 0).label('prompt'),
+        func.coalesce(func.sum(UsageRecord.completion_tokens), 0).label('completion'),
+        func.count(UsageRecord.id).label('n'),
+    ).filter(UsageRecord.user_id == user_id)).group_by(UsageRecord.model, off_expr).all():
+        args = (price_table, row.model, row.off, row.prompt, row.completion, row.n)
+        cost_total.add(*args)
+        m = model_costs.setdefault(row.model, {'model': row.model, 'requests': 0, 'prompt': 0, 'completion': 0, 'cost': CostTotals()})
+        m['requests'] += row.n
+        m['prompt'] += row.prompt
+        m['completion'] += row.completion
+        m['cost'].add(*args)
+    model_costs = sorted(model_costs.values(), key=lambda m: (-m['cost'].usd, -m['requests']))
 
     return render_template('user_usage.html',
         user=user, totals=totals, tool_usage=tool_usage,
         sessions=session_summaries, recent=recent, recent_limit=recent_limit,
+        cost_total=cost_total, model_costs=model_costs, recent_costs=recent_costs, usd=format_usd,
         preset=preset, start_val=start_val, end_val=end_val, date_kwargs=date_kwargs,
     )
 

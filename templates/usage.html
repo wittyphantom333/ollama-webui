@@ -106,7 +106,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
+    <div class="col-4 col-md-2">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Avg Duration</div>
@@ -114,7 +114,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-3">
+    <div class="col-4 col-md-2">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Total Time</div>
@@ -122,7 +122,18 @@
             </div>
         </div>
     </div>
+    <div class="col-4 col-md-2">
+        <div class="card stat-card text-center" title="Ollama Cloud published prices (ollama.com/pricing); local models are free. All input priced at the full input rate — an upper bound if Ollama applied cached-input discounts.">
+            <div class="card-body">
+                <div class="label">Est. Cost</div>
+                <h2>{{ usd(cost_total.usd) }}</h2>
+            </div>
+        </div>
+    </div>
 </div>
+{% if cost_total.unpriced_requests %}
+<p class="text-muted small mt-n2 mb-3"><i class="fas fa-info-circle me-1"></i>Excludes {{ "{:,}".format(cost_total.unpriced_requests) }} request{{ 's' if cost_total.unpriced_requests != 1 }} on models without a published price: {{ cost_total.unpriced_models|sort|join(', ') }}.</p>
+{% endif %}
 
 <!-- Daily chart + Tool Usage side by side -->
 <div class="row g-3 mb-3">
@@ -159,13 +170,14 @@
     <div class="card-body p-0">
         <div class="table-responsive">
             <table class="table table-sm small mb-0">
-                <thead><tr><th>User</th><th>Requests</th><th>Tokens</th><th>Errors</th><th>Time</th><th>Last Active</th></tr></thead>
+                <thead><tr><th>User</th><th>Requests</th><th>Tokens</th><th>Est. Cost</th><th>Errors</th><th>Time</th><th>Last Active</th></tr></thead>
                 <tbody>
                     {% for u in users_data %}
                     <tr class="user-row" onclick="window.location='{{ url_for('api.user_usage', user_id=u.user_id, **date_kwargs) }}'">
                         <td>{{ u.username }}</td>
                         <td>{{ u.requests }}</td>
                         <td>{{ "{:,}".format(u.total_tokens) }}</td>
+                        <td>{{ usd(u.cost) }}{% if u.unpriced %}<span class="text-muted" title="{{ u.unpriced }} request(s) on unpriced models not included">*</span>{% endif %}</td>
                         <td>{% if u.errors > 0 %}<span class="text-danger">{{ u.errors }}</span>{% else %}0{% endif %}</td>
                         <td>{{ "%.1f"|format(u.total_duration_ms / 3600000) }}h</td>
                         <td><small>{{ u.last_active|localdt('%b %d, %H:%M') }}</small></td>
@@ -177,6 +189,56 @@
     </div>
 </div>
 {% endif %}
+
+<!-- Cost by group (admin) and by model -->
+<div class="row g-3 mb-3">
+    {% if is_admin and groups_data %}
+    <div class="col-12 col-md-5">
+        <div class="card h-100">
+            <div class="card-header py-1"><small><i class="fas fa-layer-group me-1"></i>Cost by Group</small></div>
+            <div class="card-body p-0">
+                <table class="table table-sm small mb-0">
+                    <thead><tr><th>Group</th><th>Users</th><th>Requests</th><th>Tokens</th><th>Est. Cost</th></tr></thead>
+                    <tbody>
+                        {% for g in groups_data %}
+                        <tr>
+                            <td>{{ g.name }}</td>
+                            <td>{{ g.users }}</td>
+                            <td>{{ "{:,}".format(g.requests) }}</td>
+                            <td>{{ "{:,}".format(g.total_tokens) }}</td>
+                            <td>{{ usd(g.cost) }}{% if g.unpriced %}<span class="text-muted" title="{{ g.unpriced }} request(s) on unpriced models not included">*</span>{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+    {% if model_costs %}
+    <div class="col-12 {% if is_admin and groups_data %}col-md-7{% endif %}">
+        <div class="card h-100">
+            <div class="card-header py-1"><small><i class="fas fa-dollar-sign me-1"></i>Cost by Model</small></div>
+            <div class="card-body p-0">
+                <table class="table table-sm small mb-0">
+                    <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Est. Cost</th></tr></thead>
+                    <tbody>
+                        {% for m in model_costs %}
+                        <tr>
+                            <td>{{ m.model }}</td>
+                            <td>{{ "{:,}".format(m.requests) }}</td>
+                            <td>{{ "{:,}".format(m.prompt) }}</td>
+                            <td>{{ "{:,}".format(m.completion) }}</td>
+                            <td>{% if m.cost.unpriced_requests %}<span class="text-muted" title="No published price">unpriced</span>{% else %}{{ usd(m.cost.usd) }}{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</div>
 
 <!-- Recent Requests -->
 <div class="card mb-4">
@@ -229,6 +291,7 @@
                 <div class="text-nowrap text-end" style="min-width: 80px;">
                     <div class="meta"><i class="fas fa-arrow-up tokens-up"></i> {{ "{:,}".format(r.prompt_tokens) }} <i class="fas fa-arrow-down ms-1 tokens-down"></i> {{ "{:,}".format(r.completion_tokens) }}</div>
                     <div class="meta mt-1 duration"><i class="fas fa-clock me-1" style="font-size: .55rem;"></i>{{ "%.1f"|format(r.duration_ms / 1000) }}s</div>
+                    {% if recent_costs.get(r.id) %}<div class="meta mt-1" title="Estimated cost">{{ usd(recent_costs[r.id]) }}</div>{% endif %}
                     {% if r.messages_sent and r.messages_sent > 0 %}
                     <div class="meta duration">{{ r.messages_sent }} msgs</div>
                     {% endif %}
@@ -452,6 +515,7 @@ function showDetail(requestId) {
                     ${stat('Completion tokens', fmtNum(data.completion_tokens), {large:true})}
                     ${stat('Total tokens', fmtNum(data.total_tokens), {large:true})}
                     ${stat('Duration', fmtMs(data.duration), {large:true})}
+                    ${stat('Est. cost', data.cost_usd === null || data.cost_usd === undefined ? 'unpriced' : (data.cost_usd === 0 ? '$0 (local)' : '$' + (data.cost_usd < 0.01 ? data.cost_usd.toFixed(4) : data.cost_usd.toFixed(2))), {large:true})}
                     ${stat('Throughput', tokPerSec)}
                     ${stat('Output ratio', ratio)}
                     ${stat('Messages sent', fmtNum(data.messages_sent))}

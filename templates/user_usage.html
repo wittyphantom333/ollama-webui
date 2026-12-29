@@ -63,7 +63,7 @@
 
 <!-- Summary -->
 <div class="row g-3 mb-4">
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Requests</div>
@@ -71,7 +71,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Total Tokens</div>
@@ -79,7 +79,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Errors</div>
@@ -87,7 +87,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Avg Latency</div>
@@ -95,7 +95,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">First Seen</div>
@@ -103,7 +103,7 @@
             </div>
         </div>
     </div>
-    <div class="col-6 col-md-2">
+    <div class="col-6 col-md">
         <div class="card stat-card text-center">
             <div class="card-body">
                 <div class="label">Last Seen</div>
@@ -111,7 +111,40 @@
             </div>
         </div>
     </div>
+    <div class="col-6 col-md">
+        <div class="card stat-card text-center" title="Ollama Cloud published prices (ollama.com/pricing); local models are free. All input priced at the full input rate — an upper bound if Ollama applied cached-input discounts.">
+            <div class="card-body">
+                <div class="label">Est. Cost</div>
+                <h2>{{ usd(cost_total.usd) }}</h2>
+            </div>
+        </div>
+    </div>
 </div>
+{% if cost_total.unpriced_requests %}
+<p class="text-muted small mt-n3 mb-3"><i class="fas fa-info-circle me-1"></i>Excludes {{ "{:,}".format(cost_total.unpriced_requests) }} request{{ 's' if cost_total.unpriced_requests != 1 }} on models without a published price: {{ cost_total.unpriced_models|sort|join(', ') }}.</p>
+{% endif %}
+{% if model_costs %}
+<div class="card mb-4">
+    <div class="card-header"><i class="fas fa-dollar-sign me-1"></i> Cost by Model</div>
+    <div class="card-body p-0">
+        <table class="table table-sm mb-0">
+            <thead><tr><th>Model</th><th>Requests</th><th>Input</th><th>Output</th><th>Est. Cost</th></tr></thead>
+            <tbody>
+                {% for m in model_costs %}
+                <tr>
+                    <td>{{ m.model }}</td>
+                    <td>{{ "{:,}".format(m.requests) }}</td>
+                    <td>{{ "{:,}".format(m.prompt) }}</td>
+                    <td>{{ "{:,}".format(m.completion) }}</td>
+                    <td>{% if m.cost.unpriced_requests %}<span class="text-muted" title="No published price">unpriced</span>{% else %}{{ usd(m.cost.usd) }}{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
 
 <div class="row g-3 mb-4">
     <!-- Tool usage -->
@@ -144,7 +177,7 @@
                         <div class="d-flex justify-content-between align-items-center">
                             <div>
                                 <strong>{{ s.start|localdt('%b %d, %H:%M') }}</strong>
-                                <span class="session-meta ms-2">{{ s.requests }} reqs &middot; {{ "{:,}".format(s.tokens) }} tok &middot; {{ "%.0f"|format(s.duration_ms / 1000) }}s</span>
+                                <span class="session-meta ms-2">{{ s.requests }} reqs &middot; {{ "{:,}".format(s.tokens) }} tok &middot; {{ "%.0f"|format(s.duration_ms / 1000) }}s{% if s.cost %} &middot; {{ usd(s.cost) }}{% endif %}</span>
                                 {% if s.errors > 0 %}<span class="badge bg-danger ms-1">{{ s.errors }} err</span>{% endif %}
                             </div>
                             <small class="text-muted">{{ ((s.end - s.start).total_seconds() / 60)|int }}min</small>
@@ -175,7 +208,7 @@
     <div class="table-responsive">
         <table class="table table-hover table-sm mb-0">
             <thead>
-                <tr><th>Time</th><th>Query</th><th>Tier</th><th>Result</th><th>Tools Called</th><th>Round</th><th>P/C Tok</th><th>Duration</th></tr>
+                <tr><th>Time</th><th>Query</th><th>Tier</th><th>Result</th><th>Tools Called</th><th>Round</th><th>P/C Tok</th><th>Duration</th><th>Est. Cost</th></tr>
             </thead>
             <tbody>
                 {% for r in recent %}
@@ -195,9 +228,10 @@
                     <td>{{ r.tool_round or 0 }}</td>
                     <td class="text-nowrap"><small>{{ r.prompt_tokens }}/{{ r.completion_tokens }}</small></td>
                     <td class="text-nowrap">{{ "%.1f"|format(r.duration_ms / 1000) }}s</td>
+                    <td class="text-nowrap"><small>{{ usd(recent_costs.get(r.id)) }}</small></td>
                 </tr>
                 {% else %}
-                <tr><td colspan="8" class="text-center text-muted">No usage data.</td></tr>
+                <tr><td colspan="9" class="text-center text-muted">No usage data.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
