@@ -41,6 +41,11 @@ CLOUD_SUBAGENT_MODELS = [
     'kimi-k2.7-code:cloud',
 ]
 
+# Group default main model. The CLI uses it when the user hasn't picked a model
+# with /model (and VIVUS_MODEL isn't set); see getVivusDefaultModel in the CLI.
+# Lives in group.feature_flags; a per-user feature flag of the same key wins.
+DEFAULT_MODEL_FLAG = 'vivus_default_model'
+
 # Per-agent-type model configuration. The CLI reads this map (key in the
 # delivered feature flags) and resolves each agent's model from it, overriding
 # the baked task-aligned defaults. Keys are the CLI's agent-type identifiers.
@@ -2331,6 +2336,7 @@ def edit_group(group_id):
         available_models=_available_model_names(),
         cloud_subagent_models=_cloud_model_names(),
         cloud_subagent_flag=CLOUD_SUBAGENT_FLAG,
+        default_model_flag=DEFAULT_MODEL_FLAG,
         group_capabilities=GROUP_CAPABILITIES,
     )
 
@@ -2370,6 +2376,16 @@ def update_group(group_id):
         flags[CLOUD_SUBAGENT_FLAG] = cloud_model
     else:
         flags.pop(CLOUD_SUBAGENT_FLAG, None)
+    # Optional group default main model (blank = CLI fallback). 'inherit' means
+    # nothing for the main model, so it's rejected rather than stored.
+    default_model = (request.form.get('default_model') or '').strip()
+    if default_model.lower() == 'inherit' or len(default_model) > 200:
+        flash('Default model must be a model name (not "inherit").', 'danger')
+        return redirect(url_for('api.edit_group', group_id=group.id))
+    if default_model:
+        flags[DEFAULT_MODEL_FLAG] = default_model
+    else:
+        flags.pop(DEFAULT_MODEL_FLAG, None)
     group.feature_flags = flags
     flag_modified(group, 'feature_flags')
 

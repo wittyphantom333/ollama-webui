@@ -32,6 +32,24 @@
         </div>
     </div>
 
+    <datalist id="main-model-options">
+        {% for m in available_models %}<option value="{{ m }}"></option>{% endfor %}
+    </datalist>
+
+    <div class="card mb-3">
+        <div class="card-header"><i class="fas fa-comments me-2"></i>Default main model <span class="text-muted small">(optional)</span></div>
+        <div class="card-body">
+            <p class="text-muted small mb-2">
+                The model members chat with when they haven't picked one with <code>/model</code>.
+                A member's own <code>/model</code> choice (or <code>VIVUS_MODEL</code>) always wins;
+                <code>/model</code> → <em>Default</em> returns them to this. Blank = the CLI's built-in fallback.
+            </p>
+            <input type="text" list="main-model-options" name="default_model" class="form-control" style="max-width:360px"
+                   value="{{ group.feature_flags.get(default_model_flag, '') if group.feature_flags else '' }}"
+                   placeholder="default: CLI fallback">
+        </div>
+    </div>
+
     <div class="card mb-3">
         <div class="card-header"><i class="fas fa-robot me-2"></i>Per-agent models</div>
         <div class="card-body">

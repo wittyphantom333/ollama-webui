@@ -22,6 +22,7 @@
                 <tr>
                     <th>Name</th>
                     <th>Description</th>
+                    <th>Default model</th>
                     <th>Agents configured</th>
                     <th>Members</th>
                     <th></th>
@@ -32,6 +33,10 @@
                 <tr>
                     <td><strong>{{ g.name }}</strong></td>
                     <td class="text-muted small">{{ g.description or '—' }}</td>
+                    <td>
+                        {% set dm = g.feature_flags.get('vivus_default_model') if g.feature_flags else None %}
+                        {% if dm %}<code>{{ dm }}</code>{% else %}<span class="text-muted small">CLI fallback</span>{% endif %}
+                    </td>
                     <td>
                         {% set n = (g.agent_models | length) if g.agent_models else 0 %}
                         {% if n %}<span class="badge bg-info text-dark">{{ n }} agent{{ 's' if n != 1 else '' }}</span>
